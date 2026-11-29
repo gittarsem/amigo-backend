@@ -1,0 +1,14 @@
+package amigo_backend.enums;
+
+public enum NotificationType {
+    BUDDY_REQUEST,
+    BUDDY_REQUEST_ACCEPTED,
+    BUDDY_REQUEST_REJECTED,
+    EVENT_JOIN_REQUEST,
+    EVENT_REQUEST_ACCEPTED,
+    EVENT_REQUEST_REJECTED,
+    NEW_MESSAGE,
+    EVENT_UPDATED,
+    EVENT_CANCELLED,
+    SYSTEM
+}

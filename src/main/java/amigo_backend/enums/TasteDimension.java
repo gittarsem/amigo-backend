@@ -25,5 +25,7 @@ public enum TasteDimension {
     CROWD_COMFORT,
     EXPLORATION,
     LIVE_EVENT,
-    COMPETITIVE
+    COMPETITIVE,
+    GAMING,
+    BOOKS
 }

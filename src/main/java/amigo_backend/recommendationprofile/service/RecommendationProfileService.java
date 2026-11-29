@@ -1,3 +1,4 @@
+
 package amigo_backend.recommendationprofile.service;
 
 import amigo_backend.common.exception.ApiException;
@@ -17,17 +18,12 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * Default buddy-matching weights per user, plus the weight arithmetic shared
- * with event-specific adjustments. The arithmetic mirrors the ML service
- * (buddy_matching.model.normalize_weights / calculate_event_weights).
- */
 @Service
 @RequiredArgsConstructor
 public class RecommendationProfileService {
 
     private static final double WEIGHT_FLOOR = 0.01;
-    private static final double SCALE = 10_000.0; // round to 4 decimals, as ML does
+    private static final double SCALE = 10_000.0;
 
     private final RecommendationProfileRepository recommendationProfileRepository;
     private final UserRepository userRepository;
@@ -41,7 +37,7 @@ public class RecommendationProfileService {
                 .findByUserId(user.getId())
                 .map(profile -> new RecommendationProfileDTO(
                         toKeyedMap(normalize(profile.getWeights())),
-                        false,
+                        !profile.isWeightsCustomized(),
                         profile.getUpdatedAt()
                 ))
                 .orElseGet(() -> new RecommendationProfileDTO(
@@ -52,26 +48,40 @@ public class RecommendationProfileService {
     }
 
     @Transactional
-    public RecommendationProfileDTO updateProfile(String email, RecommendationProfileDTO request) {
+    public RecommendationProfileDTO updateProfile(
+            String email,
+            RecommendationProfileDTO request
+    ) {
+
+        if (request == null) {
+            throw ApiException.badRequest("Profile request cannot be empty");
+        }
 
         User user = findUserByEmail(email);
-        Map<RecommendationDimension, Double> weights = parseWeights(request.weights());
+        Map<RecommendationDimension, Double> weights =
+                parseWeights(request.weights());
 
         RecommendationProfile profile = recommendationProfileRepository
                 .findByUserId(user.getId())
-                .orElseGet(() -> RecommendationProfile.builder().user(user).build());
+                .orElseGet(() -> RecommendationProfile.builder()
+                        .user(user)
+                        .build());
 
         profile.getWeights().clear();
         profile.getWeights().putAll(weights);
-        // Set explicitly: changing only the weights collection does not trigger @PreUpdate.
+        profile.setWeightsCustomized(true);
         profile.setUpdatedAt(LocalDateTime.now());
 
-        RecommendationProfile saved = recommendationProfileRepository.save(profile);
+        RecommendationProfile saved =
+                recommendationProfileRepository.save(profile);
 
-        return new RecommendationProfileDTO(toKeyedMap(weights), false, saved.getUpdatedAt());
+        return new RecommendationProfileDTO(
+                toKeyedMap(weights),
+                false,
+                saved.getUpdatedAt()
+        );
     }
 
-    /** Drops the stored weights so the system defaults apply again. */
     @Transactional
     public RecommendationProfileDTO resetProfile(String email) {
 
@@ -81,12 +91,136 @@ public class RecommendationProfileService {
                 .findByUserId(user.getId())
                 .ifPresent(recommendationProfileRepository::delete);
 
-        return new RecommendationProfileDTO(toKeyedMap(systemDefaults()), true, null);
+        return new RecommendationProfileDTO(
+                toKeyedMap(systemDefaults()),
+                true,
+                null
+        );
     }
 
-    /** Stored default weights, or the system defaults if the user has none. */
+    @Transactional
+    public RecommendationProfileDTO saveFirstTimeQuestionnaire(
+            String email,
+            Map<String, Double> returnedWeights,
+            String questionnaireVersion
+    ) {
+
+        if (returnedWeights == null || returnedWeights.isEmpty()) {
+            throw ApiException.badRequest(
+                    "Recommendation weights cannot be empty"
+            );
+        }
+
+        User user = findUserByEmail(email);
+
+        Map<RecommendationDimension, Double> weights =
+                parseWeights(returnedWeights);
+
+        RecommendationProfile profile =
+                recommendationProfileRepository.findByUserId(user.getId())
+                        .orElseGet(() -> RecommendationProfile.builder()
+                                .user(user)
+                                .build());
+
+        profile.getWeights().clear();
+        profile.getWeights().putAll(weights);
+        profile.setQuestionnaireCompleted(true);
+        profile.setWeightsCustomized(true);
+        if (questionnaireVersion != null && !questionnaireVersion.isBlank()) {
+            profile.setQuestionnaireVersion(questionnaireVersion);
+        }
+        profile.setUpdatedAt(LocalDateTime.now());
+
+        RecommendationProfile saved =
+                recommendationProfileRepository.save(profile);
+
+        return new RecommendationProfileDTO(
+                toKeyedMap(weights),
+                false,
+                saved.getUpdatedAt()
+        );
+    }
+
     @Transactional(readOnly = true)
-    public Map<RecommendationDimension, Double> getDefaultWeights(Long userId) {
+    public boolean isQuestionnaireCompleted(String email) {
+
+        User user = findUserByEmail(email);
+
+        return recommendationProfileRepository.findByUserId(user.getId())
+                .map(RecommendationProfile::isQuestionnaireCompleted)
+                .orElse(false);
+    }
+
+    @Transactional(readOnly = true)
+    public String getQuestionnaireVersion(String email) {
+
+        User user = findUserByEmail(email);
+
+        return recommendationProfileRepository.findByUserId(user.getId())
+                .map(RecommendationProfile::getQuestionnaireVersion)
+                .orElse(null);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean hasCustomizedWeights(String email) {
+
+        User user = findUserByEmail(email);
+
+        return recommendationProfileRepository.findByUserId(user.getId())
+                .map(RecommendationProfile::isWeightsCustomized)
+                .orElse(false);
+    }
+
+    @Transactional
+    public RecommendationProfileDTO resetForReconduct(String email) {
+
+        User user = findUserByEmail(email);
+
+        RecommendationProfile profile =
+                recommendationProfileRepository.findByUserId(user.getId())
+                        .orElseGet(() -> RecommendationProfile.builder()
+                                .user(user)
+                                .build());
+
+        profile.getWeights().clear();
+        profile.getWeights().putAll(systemDefaults());
+
+        profile.setQuestionnaireCompleted(false);
+        profile.setWeightsCustomized(false);
+        profile.setQuestionnaireVersion(null);
+        profile.setUpdatedAt(LocalDateTime.now());
+
+        RecommendationProfile saved =
+                recommendationProfileRepository.save(profile);
+
+        return new RecommendationProfileDTO(
+                toKeyedMap(systemDefaults()),
+                true,
+                saved.getUpdatedAt()
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public Long getUserId(String email) {
+        return findUserByEmail(email).getId();
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Double> getDefaultWeightsForEmail(String email) {
+
+        User user = findUserByEmail(email);
+
+        return toKeyedMap(getDefaultWeights(user.getId()));
+    }
+
+    @Transactional(readOnly = true)
+    public Map<RecommendationDimension, Double> getDefaultWeights(
+            Long userId
+    ) {
+
+        if (userId == null) {
+            throw ApiException.badRequest("User ID cannot be empty");
+        }
 
         return recommendationProfileRepository
                 .findByUserId(userId)
@@ -94,29 +228,100 @@ public class RecommendationProfileService {
                 .orElseGet(this::systemDefaults);
     }
 
-    /**
-     * Event-specific weights: the defaults plus the deltas of the chosen
-     * answers, floored and re-normalised. The input map is not modified.
-     */
-    public Map<RecommendationDimension, Double> applyAdjustments(
+    public Map<RecommendationDimension, Double> applyDeltaAdjustments(
             Map<RecommendationDimension, Double> defaultWeights,
-            Collection<Map<RecommendationDimension, Double>> impacts
+            Map<String, Double> deltas
     ) {
-        Map<RecommendationDimension, Double> adjusted = new EnumMap<>(defaultWeights);
 
-        impacts.forEach(impact ->
-                impact.forEach((dimension, delta) -> adjusted.merge(dimension, delta, Double::sum))
-        );
+        Map<RecommendationDimension, Double> adjusted =
+                copyWeights(defaultWeights);
+
+        if (deltas != null) {
+            deltas.forEach((key, delta) -> {
+
+                RecommendationDimension dimension =
+                        RecommendationDimension.fromKey(key)
+                                .orElseThrow(() -> ApiException.badRequest(
+                                        "Unknown weight dimension: " + key
+                                ));
+
+                if (delta == null || !Double.isFinite(delta)
+                        || delta < -1.0 || delta > 1.0) {
+
+                    throw ApiException.badRequest(
+                            "Delta for " + key + " must be between -1 and 1"
+                    );
+                }
+
+                adjusted.merge(dimension, delta, Double::sum);
+            });
+        }
 
         return normalize(adjusted);
     }
 
-    public Map<String, Double> toKeyedMap(Map<RecommendationDimension, Double> weights) {
+    public Map<RecommendationDimension, Double> applyAdjustments(
+            Map<RecommendationDimension, Double> defaultWeights,
+            Collection<Map<RecommendationDimension, Double>> impacts
+    ) {
+
+        Map<RecommendationDimension, Double> adjusted =
+                copyWeights(defaultWeights);
+
+        if (impacts != null) {
+            for (Map<RecommendationDimension, Double> impact : impacts) {
+
+                if (impact == null) {
+                    throw ApiException.badRequest(
+                            "Adjustment impact cannot be null"
+                    );
+                }
+
+                impact.forEach((dimension, delta) -> {
+
+                    if (dimension == null || delta == null
+                            || !Double.isFinite(delta)) {
+
+                        throw ApiException.badRequest(
+                                "Invalid recommendation adjustment"
+                        );
+                    }
+
+                    adjusted.merge(dimension, delta, Double::sum);
+                });
+            }
+        }
+
+        return normalize(adjusted);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<RecommendationDimension, Double> normalizeExternalWeights(
+            Map<String, Double> input
+    ) {
+        return parseWeights(input);
+    }
+
+    public Map<String, Double> toKeyedMap(
+            Map<RecommendationDimension, Double> weights
+    ) {
 
         Map<String, Double> keyed = new LinkedHashMap<>();
 
-        for (RecommendationDimension dimension : RecommendationDimension.values()) {
-            keyed.put(dimension.getKey(), weights.get(dimension));
+        if (weights == null) {
+            throw ApiException.badRequest("Weights cannot be null");
+        }
+
+        for (RecommendationDimension dimension
+                : RecommendationDimension.values()) {
+
+            keyed.put(
+                    dimension.getKey(),
+                    weights.getOrDefault(
+                            dimension,
+                            dimension.getDefaultWeight()
+                    )
+            );
         }
 
         return keyed;
@@ -124,36 +329,84 @@ public class RecommendationProfileService {
 
     private Map<RecommendationDimension, Double> systemDefaults() {
 
-        Map<RecommendationDimension, Double> weights = new EnumMap<>(RecommendationDimension.class);
+        Map<RecommendationDimension, Double> weights =
+                new EnumMap<>(RecommendationDimension.class);
 
-        for (RecommendationDimension dimension : RecommendationDimension.values()) {
-            weights.put(dimension, dimension.getDefaultWeight());
+        for (RecommendationDimension dimension
+                : RecommendationDimension.values()) {
+
+            weights.put(
+                    dimension,
+                    dimension.getDefaultWeight()
+            );
         }
 
         return weights;
     }
 
-    /**
-     * Fills missing dimensions with defaults, floors each at 0.01, scales to
-     * sum to 1.0 and rounds to 4 decimals, adding any rounding remainder to
-     * the largest weight.
-     */
-    private Map<RecommendationDimension, Double> normalize(Map<RecommendationDimension, Double> weights) {
+    private Map<RecommendationDimension, Double> copyWeights(
+            Map<RecommendationDimension, Double> weights
+    ) {
 
-        Map<RecommendationDimension, Double> normalized = new EnumMap<>(RecommendationDimension.class);
+        if (weights == null) {
+            throw ApiException.badRequest(
+                    "Default recommendation weights cannot be null"
+            );
+        }
+
+        Map<RecommendationDimension, Double> copy =
+                new EnumMap<>(RecommendationDimension.class);
+
+        copy.putAll(weights);
+
+        return copy;
+    }
+
+    private Map<RecommendationDimension, Double> normalize(
+            Map<RecommendationDimension, Double> weights
+    ) {
+
+        if (weights == null) {
+            throw ApiException.badRequest("Weights cannot be null");
+        }
+
+        Map<RecommendationDimension, Double> normalized =
+                new EnumMap<>(RecommendationDimension.class);
+
         double total = 0.0;
 
-        for (RecommendationDimension dimension : RecommendationDimension.values()) {
-            double value = Math.max(WEIGHT_FLOOR, weights.getOrDefault(dimension, dimension.getDefaultWeight()));
+        for (RecommendationDimension dimension
+                : RecommendationDimension.values()) {
+
+            Double inputValue = weights.get(dimension);
+
+            if (inputValue != null && !Double.isFinite(inputValue)) {
+                throw ApiException.badRequest(
+                        "Invalid weight for " + dimension.getKey()
+                );
+            }
+
+            double value = Math.max(
+                    WEIGHT_FLOOR,
+                    inputValue != null
+                            ? inputValue
+                            : dimension.getDefaultWeight()
+            );
+
             normalized.put(dimension, value);
             total += value;
         }
 
         double sum = 0.0;
-        RecommendationDimension largest = RecommendationDimension.INTEREST;
 
-        for (RecommendationDimension dimension : RecommendationDimension.values()) {
+        RecommendationDimension largest =
+                RecommendationDimension.INTEREST;
+
+        for (RecommendationDimension dimension
+                : RecommendationDimension.values()) {
+
             double value = round(normalized.get(dimension) / total);
+
             normalized.put(dimension, value);
             sum += value;
 
@@ -165,54 +418,84 @@ public class RecommendationProfileService {
         double remainder = round(1.0 - sum);
 
         if (remainder != 0.0) {
-            normalized.put(largest, round(normalized.get(largest) + remainder));
+            normalized.put(
+                    largest,
+                    round(normalized.get(largest) + remainder)
+            );
         }
 
         return normalized;
     }
 
-    private Map<RecommendationDimension, Double> parseWeights(Map<String, Double> input) {
+    private Map<RecommendationDimension, Double> parseWeights(
+            Map<String, Double> input
+    ) {
 
-        Map<RecommendationDimension, Double> weights = new EnumMap<>(RecommendationDimension.class);
+        if (input == null || input.isEmpty()) {
+            throw ApiException.badRequest(
+                    "Recommendation weights cannot be empty"
+            );
+        }
+
+        Map<RecommendationDimension, Double> weights =
+                new EnumMap<>(RecommendationDimension.class);
 
         input.forEach((key, value) -> {
 
-            RecommendationDimension dimension = RecommendationDimension.fromKey(key)
-                    .orElseThrow(() -> ApiException.badRequest("Unknown weight dimension: " + key));
+            RecommendationDimension dimension =
+                    RecommendationDimension.fromKey(key)
+                            .orElseThrow(() -> ApiException.badRequest(
+                                    "Unknown weight dimension: " + key
+                            ));
 
-            if (value == null || !Double.isFinite(value) || value < 0 || value > 100) {
-                throw ApiException.badRequest("Weight for " + key + " must be between 0 and 100");
+            if (value == null || !Double.isFinite(value)
+                    || value < 0 || value > 100) {
+
+                throw ApiException.badRequest(
+                        "Weight for " + key + " must be between 0 and 100"
+                );
             }
 
             weights.put(dimension, value);
         });
 
         if (weights.size() != RecommendationDimension.values().length) {
+
             throw ApiException.badRequest(
-                    "weights must include all dimensions: interest, event_fit, social_fit, prefs, "
-                            + "intent_fit, location, availability"
+                    "weights must include all dimensions: interest, event_fit, "
+                            + "social_fit, prefs, intent_fit, location, availability"
             );
         }
 
-        double total = weights.values().stream().mapToDouble(Double::doubleValue).sum();
+        double total = weights.values()
+                .stream()
+                .mapToDouble(Double::doubleValue)
+                .sum();
 
         if (total <= 0.0) {
-            throw ApiException.badRequest("At least one weight must be above 0");
+            throw ApiException.badRequest(
+                    "At least one weight must be above 0"
+            );
         }
 
-        weights.replaceAll((dimension, value) -> value / total);
+        weights.replaceAll(
+                (dimension, value) -> value / total
+        );
 
         return normalize(weights);
     }
 
     private User findUserByEmail(String email) {
 
+        if (email == null || email.isBlank()) {
+            throw ApiException.badRequest("User email cannot be empty");
+        }
+
         return userRepository.findByEmail(email)
                 .orElseThrow(() -> ApiException.notFound("User not found"));
     }
 
     private static double round(double value) {
-
         return Math.round(value * SCALE) / SCALE;
     }
 }

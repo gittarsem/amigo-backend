@@ -10,5 +10,8 @@ public enum InterestCategory {
     PHOTOGRAPHY,
     ARTS_AND_CRAFTS,
     FOOD,
-    TECHNOLOGY
+    TECHNOLOGY,
+    TRAVEL,
+    GAMING,
+    BOOKS
 }

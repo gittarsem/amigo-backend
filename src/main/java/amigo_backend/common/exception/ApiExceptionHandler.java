@@ -21,11 +21,7 @@ import java.util.stream.Collectors;
  * packages so the existing controllers keep their current behaviour.
  */
 @Slf4j
-@RestControllerAdvice(basePackages = {
-        "amigo_backend.event",
-        "amigo_backend.recommendation",
-        "amigo_backend.recommendationprofile"
-})
+@RestControllerAdvice
 public class ApiExceptionHandler {
 
     @ExceptionHandler(ApiException.class)

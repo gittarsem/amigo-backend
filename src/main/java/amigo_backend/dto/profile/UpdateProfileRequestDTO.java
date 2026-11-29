@@ -39,7 +39,13 @@ public record UpdateProfileRequestDTO(
                 max = 100,
                 message = "City must be at most 100 characters"
         )
-        String city
+        String city,
+
+        @Size(
+                max = 500,
+                message = "Profile image URL must be at most 500 characters"
+        )
+        String profileImageUrl
 
 ) {
 }

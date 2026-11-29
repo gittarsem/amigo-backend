@@ -1,15 +1,17 @@
+
 package amigo_backend.recommendation.service.impl;
 
 import amigo_backend.common.exception.ApiException;
 import amigo_backend.entity.TasteProfile;
 import amigo_backend.entity.User;
 import amigo_backend.enums.InterestTag;
-import amigo_backend.event.entity.Event;
-import amigo_backend.event.entity.EventSpecificPreference;
-import amigo_backend.event.repository.EventRepository;
-import amigo_backend.event.repository.EventSpecificPreferenceRepository;
-import amigo_backend.event.service.EventPreferenceService;
-import amigo_backend.event.service.EventService;
+import amigo_backend.enums.ParticipationStatus;
+import amigo_backend.entity.Event;
+import amigo_backend.entity.EventSpecificPreference;
+import amigo_backend.repository.EventRepository;
+import amigo_backend.repository.EventSpecificPreferenceRepository;
+import amigo_backend.service.EventPreferenceService;
+import amigo_backend.service.EventService;
 import amigo_backend.recommendation.dto.BuddyRecommendationRequestDTO;
 import amigo_backend.recommendation.dto.BuddyRecommendationResponseDTO;
 import amigo_backend.recommendation.dto.MlRecommendationRequestDTO;
@@ -37,13 +39,6 @@ import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/**
- * Buddy recommendation orchestration. Spring owns eligibility; ML only ranks
- * the eligible candidates; the fallback ranks them when ML cannot.
- *
- * Data is loaded and the log saved in short transactions, and the ML call
- * happens between them, so no database connection is held during the call.
- */
 @Slf4j
 @Service
 public class RecommendationServiceImpl implements RecommendationService {
@@ -80,6 +75,7 @@ public class RecommendationServiceImpl implements RecommendationService {
             PlatformTransactionManager transactionManager,
             @Value("${ml.service.max-candidates:200}") int maxCandidates
     ) {
+
         this.userRepository = userRepository;
         this.eventRepository = eventRepository;
         this.eventService = eventService;
@@ -91,23 +87,41 @@ public class RecommendationServiceImpl implements RecommendationService {
         this.recommendationLogRepository = recommendationLogRepository;
         this.mlRecommendationClient = mlRecommendationClient;
         this.recommendationFallbackService = recommendationFallbackService;
-        this.readTransaction = new TransactionTemplate(transactionManager);
+
+        this.readTransaction =
+                new TransactionTemplate(transactionManager);
+
         this.readTransaction.setReadOnly(true);
-        this.writeTransaction = new TransactionTemplate(transactionManager);
+
+        this.writeTransaction =
+                new TransactionTemplate(transactionManager);
+
         this.maxCandidates = maxCandidates;
     }
 
     @Override
-    public BuddyRecommendationResponseDTO recommendBuddies(String email, BuddyRecommendationRequestDTO request) {
+    public BuddyRecommendationResponseDTO recommendBuddies(
+            String email,
+            BuddyRecommendationRequestDTO request
+    ) {
 
         long startedAt = System.nanoTime();
         String requestId = UUID.randomUUID().toString();
-        int limit = request.limit() == null ? DEFAULT_LIMIT : request.limit();
 
-        Context context = readTransaction.execute(status -> loadContext(email, request.eventId(), limit));
+        int limit = request.effectiveLimit();
 
-        Map<Long, Candidate> eligible = context.candidates().stream()
-                .collect(Collectors.toMap(Candidate::userId, Function.identity(), (a, b) -> a, LinkedHashMap::new));
+        Context context = readTransaction.execute(
+                status -> loadContext(email, request, limit)
+        );
+
+        Map<Long, Candidate> eligible =
+                context.candidates().stream()
+                        .collect(Collectors.toMap(
+                                Candidate::userId,
+                                Function.identity(),
+                                (a, b) -> a,
+                                LinkedHashMap::new
+                        ));
 
         List<Candidate> ranked;
         Map<Long, Double> scores = Map.of();
@@ -116,56 +130,113 @@ public class RecommendationServiceImpl implements RecommendationService {
         boolean fallbackUsed = false;
 
         if (!eligible.isEmpty()) {
-            try {
-                MlResponse response = mlRecommendationClient.recommend(context.mlRequest(), requestId);
 
-                // ML must only rank the candidates Spring supplied: drop anything else.
+            try {
+
+                MlResponse response =
+                        mlRecommendationClient.recommend(
+                                context.mlRequest(),
+                                requestId
+                        );
+
+                log.info("Eligible candidate IDs sent to ML: {}",
+                        eligible.keySet());
+
+                log.info("Candidate IDs returned by ML: {}",
+                        response.recommendations().stream()
+                                .map(MlRecommendationClient.Recommendation::candidateUserId)
+                                .toList());
+
                 scores = new LinkedHashMap<>();
-                for (MlRecommendationClient.Recommendation recommendation : response.recommendations()) {
-                    if (recommendation.candidateUserId() != null && eligible.containsKey(recommendation.candidateUserId())) {
-                        scores.putIfAbsent(recommendation.candidateUserId(), recommendation.score());
+
+                for (MlRecommendationClient.Recommendation recommendation
+                        : response.recommendations()) {
+
+                    if (recommendation.candidateUserId() != null
+                            && eligible.containsKey(
+                            recommendation.candidateUserId()
+                    )) {
+
+                        scores.putIfAbsent(
+                                recommendation.candidateUserId(),
+                                recommendation.score()
+                        );
                     }
                 }
 
-                int dropped = response.recommendations().size() - scores.size();
+                int dropped =
+                        response.recommendations().size() - scores.size();
+
                 if (dropped > 0) {
-                    log.warn("ML returned {} ineligible or duplicate candidates, dropped; requestId={}", dropped, requestId);
+                    log.warn(
+                            "ML returned {} ineligible or duplicate candidates, dropped; requestId={}",
+                            dropped,
+                            requestId
+                    );
                 }
 
                 if (scores.isEmpty()) {
-                    throw new MlServiceException("ML_NO_ELIGIBLE_RESULTS", "ML returned no eligible candidates");
+                    throw new MlServiceException(
+                            "ML_NO_ELIGIBLE_RESULTS",
+                            "ML returned no eligible candidates"
+                    );
                 }
 
-                ranked = new ArrayList<>(scores.keySet().stream().limit(limit).map(eligible::get).toList());
-                modelVersion = response.modelVersion() != null ? response.modelVersion() : "ml-unreported";
+                ranked = new ArrayList<>(
+                        scores.keySet()
+                                .stream()
+                                .limit(limit)
+                                .map(eligible::get)
+                                .toList()
+                );
 
-                // ML only orders; it must not hide eligible users. Fill the
-                // remaining slots with the ones it left out, in fallback order.
+                modelVersion = response.modelVersion() != null
+                        ? response.modelVersion()
+                        : "ml-unreported";
+
                 Map<Long, Double> mlScores = scores;
-                List<Candidate> notRankedByMl = context.candidates().stream()
-                        .filter(candidate -> !mlScores.containsKey(candidate.userId()))
-                        .toList();
 
-                if (ranked.size() < limit && !notRankedByMl.isEmpty()) {
-                    ranked.addAll(recommendationFallbackService.rank(
-                            context.viewerLatitude(),
-                            context.viewerLongitude(),
-                            context.viewerInterests(),
-                            notRankedByMl,
-                            limit - ranked.size()
-                    ));
+                List<Candidate> notRankedByMl =
+                        context.candidates().stream()
+                                .filter(candidate ->
+                                        !mlScores.containsKey(candidate.userId())
+                                )
+                                .toList();
+
+                if (ranked.size() < limit
+                        && !notRankedByMl.isEmpty()) {
+
+                    ranked.addAll(
+                            recommendationFallbackService.rank(
+                                    context.viewerLatitude(),
+                                    context.viewerLongitude(),
+                                    context.viewerInterests(),
+                                    notRankedByMl,
+                                    limit - ranked.size()
+                            )
+                    );
+
                     errorCode = "ML_PARTIAL";
                 }
 
             } catch (MlServiceException exception) {
+
                 if (mlRecommendationClient.isEnabled()) {
-                    log.warn("Buddy recommendation fell back to non-ML ranking: code={} reason={} requestId={}",
-                            exception.getErrorCode(), exception.getMessage(), requestId);
+                    log.warn(
+                            "Buddy recommendation fell back to non-ML ranking: code={} reason={} requestId={}",
+                            exception.getErrorCode(),
+                            exception.getMessage(),
+                            requestId
+                    );
                 }
+
                 errorCode = exception.getErrorCode();
                 fallbackUsed = true;
                 scores = Map.of();
-                modelVersion = RecommendationFallbackService.MODEL_VERSION;
+
+                modelVersion =
+                        RecommendationFallbackService.MODEL_VERSION;
+
                 ranked = recommendationFallbackService.rank(
                         context.viewerLatitude(),
                         context.viewerLongitude(),
@@ -174,35 +245,66 @@ public class RecommendationServiceImpl implements RecommendationService {
                         limit
                 );
             }
+
         } else {
             ranked = List.of();
         }
 
-        List<BuddyRecommendationResponseDTO.Buddy> buddies = new ArrayList<>();
+        List<BuddyRecommendationResponseDTO.Buddy> buddies =
+                new ArrayList<>();
 
         for (Candidate candidate : ranked) {
-            Double distanceKm = RecommendationFallbackService.distanceKm(
-                    context.viewerLatitude(), context.viewerLongitude(), candidate);
 
-            buddies.add(new BuddyRecommendationResponseDTO.Buddy(
-                    buddies.size() + 1,
-                    candidate.userId(),
-                    candidate.userName(),
-                    candidate.firstName(),
-                    scores.get(candidate.userId()),
-                    distanceKm == null ? null : distanceBucket(distanceKm),
-                    RecommendationFallbackService.sharedInterests(context.viewerInterests(), candidate)
-            ));
+            Double distanceKm =
+                    RecommendationFallbackService.distanceKm(
+                            context.viewerLatitude(),
+                            context.viewerLongitude(),
+                            candidate
+                    );
+
+            buddies.add(
+                    new BuddyRecommendationResponseDTO.Buddy(
+                            buddies.size() + 1,
+                            candidate.userId(),
+                            candidate.userName(),
+                            candidate.firstName(),
+                            scores.get(candidate.userId()),
+                            distanceKm == null
+                                    ? null
+                                    : distanceBucket(distanceKm),
+                            RecommendationFallbackService.sharedInterests(
+                                    context.viewerInterests(),
+                                    candidate
+                            )
+                    )
+            );
         }
 
-        long latencyMs = (System.nanoTime() - startedAt) / 1_000_000;
+        long latencyMs =
+                (System.nanoTime() - startedAt) / 1_000_000;
 
-        saveLog(requestId, context, modelVersion, fallbackUsed, latencyMs, errorCode, buddies);
+        saveLog(
+                requestId,
+                context,
+                modelVersion,
+                fallbackUsed,
+                latencyMs,
+                errorCode,
+                buddies
+        );
 
-        log.info("Buddy recommendation requestId={} userId={} eventId={} modelVersion={} fallbackUsed={} "
-                        + "latencyMs={} candidateCount={} returned={} errorCode={}",
-                requestId, context.viewerId(), context.eventId(), modelVersion, fallbackUsed,
-                latencyMs, eligible.size(), buddies.size(), errorCode);
+        log.info(
+                "Buddy recommendation requestId={} userId={} eventId={} modelVersion={} fallbackUsed={} latencyMs={} candidateCount={} returned={} errorCode={}",
+                requestId,
+                context.viewerId(),
+                context.eventId(),
+                modelVersion,
+                fallbackUsed,
+                latencyMs,
+                eligible.size(),
+                buddies.size(),
+                errorCode
+        );
 
         return new BuddyRecommendationResponseDTO(
                 requestId,
@@ -214,75 +316,143 @@ public class RecommendationServiceImpl implements RecommendationService {
         );
     }
 
-    private Context loadContext(String email, Long eventId, int limit) {
+    private Context loadContext(
+            String email,
+            BuddyRecommendationRequestDTO request,
+            int limit
+    ) {
 
         User viewer = userRepository.findByEmail(email)
                 .orElseThrow(() -> ApiException.notFound("User not found"));
 
+        Long eventId = request.eventId();
+
         Event event = eventService.getRecommendableEvent(eventId);
 
-        EventSpecificPreference viewerPreference = eventSpecificPreferenceRepository
-                .findByUserIdAndEventId(viewer.getId(), eventId)
-                .orElseThrow(() -> ApiException.badRequest(
-                        "Answer the questions for this event before looking for buddies"
-                ));
+        // Event-specific answers are mandatory before buddy recommendations.
+        EventSpecificPreference viewerPreference =
+                eventSpecificPreferenceRepository
+                        .findByUserIdAndEventId(viewer.getId(), eventId)
+                        .orElseThrow(() -> ApiException.badRequest(
+                                "Answer the questions for this event before looking for buddies"
+                        ));
 
-        Map<String, Double> weights = recommendationProfileService.toKeyedMap(
-                eventPreferenceService.getEffectiveWeights(viewerPreference)
-        );
+        Map<amigo_backend.recommendationprofile.enums.RecommendationDimension, Double>
+                effectiveWeights =
+                recommendationProfileService.getDefaultWeights(
+                        viewer.getId()
+                );
 
-        // Eligibility: other users who opted in to buddy matching for this
-        // approved, not-yet-ended event. Further business rules (blocked users,
-        // verification or age requirements) belong here, never in ML.
-        List<EventSpecificPreference> candidatePreferences = eventSpecificPreferenceRepository
-                .findByEventIdAndUserIdNotOrderByUpdatedAtDesc(eventId, viewer.getId(), Limit.of(maxCandidates));
+        if (request.shouldUseEventAdjustments()) {
+
+            effectiveWeights =
+                    eventPreferenceService.getEffectiveWeights(
+                            viewerPreference
+                    );
+        }
+
+        if (request.customWeights() != null
+                && !request.customWeights().isEmpty()) {
+
+            effectiveWeights =
+                    recommendationProfileService.normalizeExternalWeights(
+                            request.customWeights()
+                    );
+        }
+
+        Map<String, Double> weights =
+                recommendationProfileService.toKeyedMap(effectiveWeights);
+
+        List<EventSpecificPreference> candidatePreferences =
+                eventSpecificPreferenceRepository
+                        .findEligibleCandidates(
+                                eventId,
+                                viewer.getId(),
+                                ParticipationStatus.GOING,
+                                Limit.of(maxCandidates)
+                        );
 
         List<Long> userIds = new ArrayList<>();
         userIds.add(viewer.getId());
-        candidatePreferences.forEach(preference -> userIds.add(preference.getUser().getId()));
 
-        Map<Long, TasteProfile> tastes = tasteProfileRepository.findByUserIdIn(userIds).stream()
-                .collect(Collectors.toMap(profile -> profile.getUser().getId(), Function.identity()));
+        candidatePreferences.forEach(
+                preference -> userIds.add(
+                        preference.getUser().getId()
+                )
+        );
 
-        Map<Long, Set<String>> interests = userInterestRepository.findByUserIdIn(userIds).stream()
-                .collect(Collectors.groupingBy(
-                        interest -> interest.getUser().getId(),
-                        Collectors.mapping(interest -> interest.getTag().getValue(), Collectors.toSet())
-                ));
+        Map<Long, TasteProfile> tastes =
+                tasteProfileRepository.findByUserIdIn(userIds)
+                        .stream()
+                        .collect(Collectors.toMap(
+                                profile -> profile.getUser().getId(),
+                                Function.identity()
+                        ));
+
+        Map<Long, Set<String>> interests =
+                userInterestRepository.findByUserIdIn(userIds)
+                        .stream()
+                        .collect(Collectors.groupingBy(
+                                interest -> interest.getUser().getId(),
+                                Collectors.mapping(
+                                        interest -> interest.getTag().getValue(),
+                                        Collectors.toSet()
+                                )
+                        ));
 
         List<Candidate> candidates = new ArrayList<>();
 
-        for (EventSpecificPreference preference : candidatePreferences) {
+        for (EventSpecificPreference preference
+                : candidatePreferences) {
+
             User candidate = preference.getUser();
-            candidates.add(new Candidate(
-                    candidate.getId(),
-                    candidate.getUserName(),
-                    candidate.getFirstName(),
-                    preference.getOriginLatitude(),
-                    preference.getOriginLongitude(),
-                    interests.getOrDefault(candidate.getId(), Set.of()),
-                    candidates.size()
-            ));
+
+            candidates.add(
+                    new Candidate(
+                            candidate.getId(),
+                            candidate.getUserName(),
+                            candidate.getFirstName(),
+                            preference.getOriginLatitude(),
+                            preference.getOriginLongitude(),
+                            interests.getOrDefault(
+                                    candidate.getId(),
+                                    Set.of()
+                            ),
+                            candidates.size()
+                    )
+            );
         }
 
-        MlRecommendationRequestDTO mlRequest = new MlRecommendationRequestDTO(
-                viewer.getId(),
-                event.getId(),
-                limit,
-                toMlTaste(viewer.getId(), tastes.get(viewer.getId())),
-                candidates.stream().map(candidate -> toMlTaste(candidate.userId(), tastes.get(candidate.userId()))).toList(),
-                toMlEventProfile(event),
-                weights,
-                false,
-                true
-        );
+        MlRecommendationRequestDTO mlRequest =
+                new MlRecommendationRequestDTO(
+                        viewer.getId(),
+                        event.getId(),
+                        limit,
+                        toMlTaste(
+                                viewer.getId(),
+                                tastes.get(viewer.getId())
+                        ),
+                        candidates.stream()
+                                .map(candidate -> toMlTaste(
+                                        candidate.userId(),
+                                        tastes.get(candidate.userId())
+                                ))
+                                .toList(),
+                        toMlEventProfile(event),
+                        weights,
+                        false,
+                        true
+                );
 
         return new Context(
                 viewer.getId(),
                 event.getId(),
                 viewerPreference.getOriginLatitude(),
                 viewerPreference.getOriginLongitude(),
-                interests.getOrDefault(viewer.getId(), Set.of()),
+                interests.getOrDefault(
+                        viewer.getId(),
+                        Set.of()
+                ),
                 candidates,
                 mlRequest
         );
@@ -297,54 +467,101 @@ public class RecommendationServiceImpl implements RecommendationService {
             String errorCode,
             List<BuddyRecommendationResponseDTO.Buddy> buddies
     ) {
-        try {
-            writeTransaction.executeWithoutResult(status -> {
-                RecommendationLog entry = RecommendationLog.builder()
-                        .requestId(requestId)
-                        .user(userRepository.getReferenceById(context.viewerId()))
-                        .event(eventRepository.getReferenceById(context.eventId()))
-                        .modelVersion(modelVersion)
-                        .fallbackUsed(fallbackUsed)
-                        .latencyMs(latencyMs)
-                        .candidateCount(context.candidates().size())
-                        .errorCode(errorCode)
-                        .build();
 
-                buddies.forEach(buddy -> entry.getImpressions().add(
-                        new RecommendationLog.Impression(buddy.rank(), buddy.userId(), buddy.score())
-                ));
+        try {
+
+            writeTransaction.executeWithoutResult(status -> {
+
+                RecommendationLog entry =
+                        RecommendationLog.builder()
+                                .requestId(requestId)
+                                .user(
+                                        userRepository.getReferenceById(
+                                                context.viewerId()
+                                        )
+                                )
+                                .event(
+                                        eventRepository.getReferenceById(
+                                                context.eventId()
+                                        )
+                                )
+                                .modelVersion(modelVersion)
+                                .fallbackUsed(fallbackUsed)
+                                .latencyMs(latencyMs)
+                                .candidateCount(
+                                        context.candidates().size()
+                                )
+                                .errorCode(errorCode)
+                                .build();
+
+                buddies.forEach(buddy ->
+                        entry.getImpressions().add(
+                                new RecommendationLog.Impression(
+                                        buddy.rank(),
+                                        buddy.userId(),
+                                        buddy.score()
+                                )
+                        )
+                );
 
                 recommendationLogRepository.save(entry);
             });
+
         } catch (RuntimeException exception) {
-            // Tracking must not take recommendations down with it.
-            log.error("Could not save recommendation log requestId={}", requestId, exception);
+
+            log.error(
+                    "Could not save recommendation log requestId={}",
+                    requestId,
+                    exception
+            );
         }
     }
 
-    /** Taste in the ML format; an empty taste means "unknown" to ML, not neutral. */
-    private MlRecommendationRequestDTO.Taste toMlTaste(Long userId, TasteProfile profile) {
+    private MlRecommendationRequestDTO.Taste toMlTaste(
+            Long userId,
+            TasteProfile profile
+    ) {
 
         if (profile == null) {
-            return new MlRecommendationRequestDTO.Taste(userId, Map.of(), Map.of(), Map.of());
+            return new MlRecommendationRequestDTO.Taste(
+                    userId,
+                    Map.of(),
+                    Map.of(),
+                    Map.of()
+            );
         }
 
         return new MlRecommendationRequestDTO.Taste(
                 userId,
-                profile.getDimensionScores().entrySet().stream()
-                        .collect(Collectors.toMap(entry -> entry.getKey().name(), Map.Entry::getValue)),
-                profile.getDimensionConfidence().entrySet().stream()
-                        .collect(Collectors.toMap(entry -> entry.getKey().name(), Map.Entry::getValue)),
+
+                profile.getDimensionScores().entrySet()
+                        .stream()
+                        .collect(Collectors.toMap(
+                                entry -> entry.getKey().name(),
+                                Map.Entry::getValue
+                        )),
+
+                profile.getDimensionConfidence().entrySet()
+                        .stream()
+                        .collect(Collectors.toMap(
+                                entry -> entry.getKey().name(),
+                                Map.Entry::getValue
+                        )),
+
                 new HashMap<>(profile.getTagScores())
         );
     }
 
-    private MlRecommendationRequestDTO.EventProfile toMlEventProfile(Event event) {
+    private MlRecommendationRequestDTO.EventProfile toMlEventProfile(
+            Event event
+    ) {
 
         return new MlRecommendationRequestDTO.EventProfile(
                 event.getId(),
                 event.getCategory().name().toLowerCase(Locale.ROOT),
-                event.getTags().stream().map(RecommendationServiceImpl::toMlTag).toList(),
+                event.getTags().stream()
+                        .map(RecommendationServiceImpl::toMlTag)
+                        .toList(),
                 event.getTitle(),
                 event.getDescription(),
                 event.getLatitude(),
@@ -353,14 +570,18 @@ public class RecommendationServiceImpl implements RecommendationService {
         );
     }
 
-    /** InterestTag names map to the same values used in Taste Profile tags ("MUSIC_FESTIVALS" -> "music festivals"). */
     private static String toMlTag(String tag) {
 
         return Arrays.stream(InterestTag.values())
-                .filter(interestTag -> interestTag.name().equals(tag))
+                .filter(interestTag ->
+                        interestTag.name().equals(tag)
+                )
                 .map(InterestTag::getValue)
                 .findFirst()
-                .orElse(tag.toLowerCase(Locale.ROOT).replace('_', ' '));
+                .orElse(
+                        tag.toLowerCase(Locale.ROOT)
+                                .replace('_', ' ')
+                );
     }
 
     private static int priceBand(BigDecimal budget) {
@@ -368,22 +589,29 @@ public class RecommendationServiceImpl implements RecommendationService {
         if (budget == null) {
             return 2;
         }
+
         if (budget.compareTo(BigDecimal.valueOf(500)) <= 0) {
             return 1;
         }
-        return budget.compareTo(BigDecimal.valueOf(2000)) <= 0 ? 2 : 3;
+
+        return budget.compareTo(BigDecimal.valueOf(2000)) <= 0
+                ? 2
+                : 3;
     }
 
-    /** Same buckets as the ML service, so exact locations are never exposed. */
     private static String distanceBucket(double km) {
 
         if (km < 2) {
             return "< 2 km";
         }
+
         if (km < 5) {
             return "2-5 km";
         }
-        return km < 10 ? "5-10 km" : "10+ km";
+
+        return km < 10
+                ? "5-10 km"
+                : "10+ km";
     }
 
     private record Context(
@@ -394,6 +622,5 @@ public class RecommendationServiceImpl implements RecommendationService {
             Set<String> viewerInterests,
             List<Candidate> candidates,
             MlRecommendationRequestDTO mlRequest
-    ) {
-    }
+    ) { }
 }

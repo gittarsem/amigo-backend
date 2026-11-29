@@ -422,45 +422,41 @@
 
             return switch (tag) {
 
-                case EDM,
-                     INDIE_MUSIC,
-                     ROCK,
-                     HIP_HOP,
-                     SUFI,
-                     BOLLYWOOD_MUSIC,
-                     MUSIC_FESTIVALS ->
+                case EDM, INDIE_MUSIC, ROCK, HIP_HOP,
+                     SUFI, BOLLYWOOD_MUSIC, MUSIC_FESTIVALS,
+                     MUSIC_GENERAL ->
                         TasteDimension.MUSIC;
 
-                case CRICKET,
-                     FOOTBALL,
-                     KABADDI ->
+                case CRICKET, FOOTBALL, KABADDI ->
                         TasteDimension.SPORTS;
 
-                case BOLLYWOOD_FILMS,
-                     HOLLYWOOD_FILMS,
-                     ANIME ->
+                case BOLLYWOOD_FILMS, HOLLYWOOD_FILMS,
+                     ANIME, MOVIES_GENERAL ->
                         TasteDimension.MOVIES;
 
-                case STAND_UP_COMEDY,
-                     IMPROV ->
+                case STAND_UP_COMEDY, IMPROV ->
                         TasteDimension.COMEDY;
 
-                case THEATRE,
-                     MUSICALS ->
+                case THEATRE, MUSICALS ->
                         TasteDimension.THEATRE;
 
-                case PHOTOGRAPHY,
-                     POTTERY ->
+                case PHOTOGRAPHY, POTTERY ->
                         TasteDimension.ARTS;
 
-                case FOOD_FESTIVALS ->
+                case FOOD_FESTIVALS, FOOD_GENERAL ->
                         TasteDimension.FOOD;
 
-                case CODING,
-                     TECH,
-                     STARTUPS,
-                     AI ->
+                case CODING, TECH, STARTUPS, AI ->
                         TasteDimension.TECHNOLOGY;
+
+                case TRAVEL_GENERAL ->
+                        TasteDimension.TRAVEL;
+
+                case GAMING_GENERAL ->
+                        TasteDimension.GAMING;
+
+                case BOOKS_GENERAL ->
+                        TasteDimension.BOOKS;
             };
         }
 
@@ -474,33 +470,22 @@
 
             return switch (tag) {
 
-                case EDM,
-                     MUSIC_FESTIVALS,
-                     CRICKET,
-                     AI,
-                     CODING,
-                     TECH,
-                     STARTUPS,
-                     BOLLYWOOD_FILMS,
-                     HOLLYWOOD_FILMS,
-                     STAND_UP_COMEDY,
-                     IMPROV,
-                     THEATRE,
-                     MUSICALS,
-                     FOOD_FESTIVALS ->
+                case EDM, MUSIC_FESTIVALS, CRICKET,
+                     AI, CODING, TECH, STARTUPS,
+                     BOLLYWOOD_FILMS, HOLLYWOOD_FILMS,
+                     STAND_UP_COMEDY, IMPROV,
+                     THEATRE, MUSICALS, FOOD_FESTIVALS ->
                         0.85;
 
-                case ANIME,
-                     INDIE_MUSIC,
-                     ROCK,
-                     HIP_HOP,
-                     SUFI,
-                     BOLLYWOOD_MUSIC,
-                     FOOTBALL,
-                     KABADDI,
-                     PHOTOGRAPHY,
-                     POTTERY ->
-                        0.80;
+                case ANIME, INDIE_MUSIC, ROCK, HIP_HOP,
+                     SUFI, BOLLYWOOD_MUSIC, FOOTBALL,
+                     KABADDI, PHOTOGRAPHY, POTTERY ->
+                        0.70;
+
+                case MUSIC_GENERAL, MOVIES_GENERAL,
+                     FOOD_GENERAL, TRAVEL_GENERAL,
+                     GAMING_GENERAL, BOOKS_GENERAL ->
+                        0.75;
             };
         }
 

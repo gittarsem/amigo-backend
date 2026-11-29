@@ -1,7 +1,7 @@
 package amigo_backend;
 
 import amigo_backend.enums.Role;
-import amigo_backend.event.entity.Event;
+import amigo_backend.entity.Event;
 import amigo_backend.recommendation.entity.RecommendationLog;
 import amigo_backend.recommendation.repository.RecommendationLogRepository;
 import amigo_backend.recommendation.service.MlRecommendationClient;
@@ -248,11 +248,27 @@ class EventRecommendationFlowTests {
         long eventId = createEvent(viewer);
         approve(admin, eventId);
 
+        joinUserEvent(viewer, far, eventId);
+        joinUserEvent(viewer, near, eventId);
+
         savePreferences(viewer, eventId, 28.61, 77.20);
         savePreferences(far, eventId, 28.45, 77.03);
         savePreferences(near, eventId, 28.62, 77.21);
 
         return new Scenario(viewer, userId(viewer), eventId, userId(near), userId(far));
+    }
+
+    private void joinUserEvent(String creatorToken, String requesterToken, long eventId) throws Exception {
+
+        String body = post("/api/events/" + eventId + "/requests", requesterToken, null)
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        long requestId = ((Number) JsonPath.read(body, "$.id")).longValue();
+
+        mockMvc.perform(MockMvcRequestBuilders.patch("/api/events/" + eventId + "/requests/" + requestId + "/accept")
+                        .header("Authorization", "Bearer " + creatorToken))
+                .andExpect(status().isOk());
     }
 
     private void savePreferences(String token, long eventId, double latitude, double longitude) throws Exception {

@@ -1,7 +1,7 @@
 package amigo_backend.recommendation.entity;
 
 import amigo_backend.entity.User;
-import amigo_backend.event.entity.Event;
+import amigo_backend.entity.Event;
 import jakarta.persistence.*;
 import lombok.*;
 

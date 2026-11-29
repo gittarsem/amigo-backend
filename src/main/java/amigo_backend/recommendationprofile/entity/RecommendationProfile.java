@@ -9,10 +9,6 @@ import java.time.LocalDateTime;
 import java.util.EnumMap;
 import java.util.Map;
 
-/**
- * A user's default buddy-matching weights. Event-specific adjustments are
- * applied on top at request time and never written back here.
- */
 @Entity
 @Table(
         name = "recommendation_profiles",
@@ -49,6 +45,17 @@ public class RecommendationProfile {
     @Builder.Default
     private Map<RecommendationDimension, Double> weights =
             new EnumMap<>(RecommendationDimension.class);
+
+    @Column(name = "questionnaire_completed", nullable = false)
+    @Builder.Default
+    private boolean questionnaireCompleted = false;
+
+    @Column(name = "weights_customized", nullable = false)
+    @Builder.Default
+    private boolean weightsCustomized = false;
+
+    @Column(name = "questionnaire_version", length = 50)
+    private String questionnaireVersion;
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;

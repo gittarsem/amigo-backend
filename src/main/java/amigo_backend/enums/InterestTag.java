@@ -110,6 +110,35 @@ public enum InterestTag {
     AI(
             InterestCategory.TECHNOLOGY,
             "ai"
+    ),
+    MUSIC_GENERAL(
+            InterestCategory.MUSIC,
+            "music"
+    ),
+
+    MOVIES_GENERAL(
+            InterestCategory.MOVIES,
+            "movies"
+    ),
+
+    FOOD_GENERAL(
+            InterestCategory.FOOD,
+            "food"
+    ),
+
+    TRAVEL_GENERAL(
+            InterestCategory.TRAVEL,
+            "travel"
+    ),
+
+    GAMING_GENERAL(
+            InterestCategory.GAMING,
+            "gaming"
+    ),
+
+    BOOKS_GENERAL(
+            InterestCategory.BOOKS,
+            "books"
     );
 
     private final InterestCategory category;
