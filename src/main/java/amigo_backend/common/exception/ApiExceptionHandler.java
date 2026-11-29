@@ -3,6 +3,7 @@ package amigo_backend.common.exception;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -11,7 +12,9 @@ import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.util.DisconnectedClientHelper;
 
 import java.time.Instant;
 import java.util.stream.Collectors;
@@ -52,6 +55,14 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpectedError(Exception exception) {
+        // The client went away (e.g. closed a server-sent-events stream): nothing to answer, and not an error.
+        // Returning null leaves the (usually already committed) response alone.
+        if (exception instanceof AsyncRequestNotUsableException
+                || DisconnectedClientHelper.isClientDisconnectedException(exception)) {
+            log.debug("Client disconnected: {}", exception.getMessage());
+            return null;
+        }
+
         // Spring MVC's own errors (415, 406, 405, ...) keep their status instead of becoming 500.
         if (exception instanceof ErrorResponse errorResponse) {
             HttpStatus status = HttpStatus.resolve(errorResponse.getStatusCode().value());
@@ -67,6 +78,9 @@ public class ApiExceptionHandler {
     private ResponseEntity<ApiErrorResponse> build(HttpStatus status, String message) {
         return ResponseEntity
                 .status(status)
+                // Explicit, so errors are JSON even when the client asked for something else
+                // (e.g. Accept: text/event-stream on a stream endpoint).
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(new ApiErrorResponse(Instant.now(), status.value(), status.getReasonPhrase(), message));
     }
 
