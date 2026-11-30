@@ -42,6 +42,10 @@ public class UserProfile {
     @Column(length = 500)
     private String profileImageUrl;
 
+    @Column(name = "is_public", nullable = false)
+    @Builder.Default
+    private boolean isPublic = true;
+
     public enum Gender {
         MALE,
         FEMALE,

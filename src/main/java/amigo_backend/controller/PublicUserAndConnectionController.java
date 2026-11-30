@@ -3,6 +3,7 @@ package amigo_backend.controller;
 import amigo_backend.dto.buddy.BuddyConnectionResponseDTO;
 import amigo_backend.dto.buddy.BuddyRequestResponseDTO;
 import amigo_backend.dto.buddy.SendBuddyRequestDTO;
+import amigo_backend.dto.profile.DiscoverUsersResponseDTO;
 import amigo_backend.dto.profile.ProfileFeedResponseDTO;
 import amigo_backend.dto.profile.UserPublicProfileDTO;
 import amigo_backend.service.BuddyService;
@@ -23,6 +24,20 @@ public class PublicUserAndConnectionController {
 
     private final ProfileService profileService;
     private final BuddyService buddyService;
+
+    @GetMapping("/users/discover")
+    public ResponseEntity<DiscoverUsersResponseDTO> discoverUsers(
+            Authentication authentication,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "6") int size,
+            @RequestParam(required = false) Double lat,
+            @RequestParam(required = false) Double lng,
+            @RequestParam(required = false) String city,
+            @RequestParam(required = false) String search
+    ) {
+        String email = authentication == null ? null : authentication.getName();
+        return ResponseEntity.ok(profileService.discoverUsers(email, page, size, lat, lng, city, search));
+    }
 
     @GetMapping("/users/{username}/profile")
     public ResponseEntity<UserPublicProfileDTO> getUserPublicProfile(@PathVariable String username) {

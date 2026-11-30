@@ -57,6 +57,7 @@ public class SecurityConfig {
                                 "/api/clans",
                                 "/api/clans/**",
                                 "/api/profile/public/{username}",
+                                "/api/users/discover",
                                 "/api/users/{username}/profile",
                                 "/api/users/{username}/events",
                                 "/api/users/{username}/connections",

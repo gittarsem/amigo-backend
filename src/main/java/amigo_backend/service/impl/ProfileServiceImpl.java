@@ -3,6 +3,8 @@ package amigo_backend.service.impl;
 import amigo_backend.common.exception.ApiException;
 import amigo_backend.dto.event.EventResponseDTO;
 import amigo_backend.dto.event.UserEventsResponseDTO;
+import amigo_backend.dto.profile.DiscoverUserDTO;
+import amigo_backend.dto.profile.DiscoverUsersResponseDTO;
 import amigo_backend.dto.profile.ProfileFeedItemDTO;
 import amigo_backend.dto.profile.ProfileFeedResponseDTO;
 import amigo_backend.dto.profile.ProfileResponseDTO;
@@ -22,6 +24,8 @@ import amigo_backend.service.CloudinaryStorageService;
 import amigo_backend.service.EventService;
 import amigo_backend.service.ProfileService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -31,6 +35,8 @@ import java.net.URISyntaxException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -363,6 +369,94 @@ public class ProfileServiceImpl implements ProfileService {
                 user.isFaceVerified(),
                 user.isLivenessVerified(),
                 user.getRole()
+        );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public DiscoverUsersResponseDTO discoverUsers(
+            String authenticatedEmail,
+            int page,
+            int size,
+            Double lat,
+            Double lng,
+            String city,
+            String search
+    ) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(Math.max(size, 1), 50);
+
+        User currentUser = (authenticatedEmail == null || authenticatedEmail.isBlank())
+                ? null
+                : userRepository.findByEmail(authenticatedEmail).orElse(null);
+
+        Long excludeUserId = currentUser == null ? null : currentUser.getId();
+
+        Double refLat = lat;
+        Double refLng = lng;
+        if ((refLat == null || refLng == null)
+                && currentUser != null
+                && currentUser.getLatitude() != null
+                && currentUser.getLongitude() != null) {
+            refLat = currentUser.getLatitude().doubleValue();
+            refLng = currentUser.getLongitude().doubleValue();
+        }
+        if (refLat == null || refLng == null) {
+            refLat = null;
+            refLng = null;
+        }
+
+        String normalizedCity = (city == null || city.isBlank()) ? null : city.trim();
+        String normalizedSearch = (search == null || search.isBlank()) ? null : search.trim();
+
+        Page<UserRepository.DiscoverUserProjection> resultPage = userRepository.findDiscoverableUsers(
+                excludeUserId,
+                refLat,
+                refLng,
+                normalizedCity,
+                normalizedSearch,
+                PageRequest.of(safePage, safeSize)
+        );
+
+        List<Long> userIds = resultPage.getContent().stream()
+                .map(UserRepository.DiscoverUserProjection::getUserId)
+                .toList();
+
+        Map<Long, List<String>> interestsByUserId = userIds.isEmpty()
+                ? Map.of()
+                : userInterestRepository.findByUserIdIn(userIds).stream()
+                .collect(Collectors.groupingBy(
+                        interest -> interest.getUser().getId(),
+                        Collectors.mapping(interest -> interest.getTag().getValue(), Collectors.toList())
+                ));
+
+        List<DiscoverUserDTO> users = resultPage.getContent().stream()
+                .map(row -> {
+                    String first = row.getFirstName() == null ? "" : row.getFirstName().trim();
+                    String last = row.getLastName() == null ? "" : row.getLastName().trim();
+                    String fullName = (first + " " + last).trim();
+                    Double roundedDistance = row.getDistance() == null
+                            ? null
+                            : Math.round(row.getDistance() * 10.0) / 10.0;
+                    return new DiscoverUserDTO(
+                            row.getUserId(),
+                            fullName,
+                            row.getUserName(),
+                            row.getProfilePhoto(),
+                            row.getCity(),
+                            interestsByUserId.getOrDefault(row.getUserId(), List.of()),
+                            roundedDistance
+                    );
+                })
+                .toList();
+
+        return new DiscoverUsersResponseDTO(
+                users,
+                resultPage.getNumber(),
+                resultPage.getSize(),
+                resultPage.getTotalElements(),
+                resultPage.getTotalPages(),
+                resultPage.hasNext()
         );
     }
 }

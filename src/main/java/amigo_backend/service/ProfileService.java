@@ -1,6 +1,7 @@
 package amigo_backend.service;
 
 
+import amigo_backend.dto.profile.DiscoverUsersResponseDTO;
 import amigo_backend.dto.profile.ProfileFeedResponseDTO;
 import amigo_backend.dto.profile.ProfileResponseDTO;
 import amigo_backend.dto.profile.PublicProfileResponseDTO;
@@ -24,4 +25,14 @@ public interface ProfileService {
     UserPublicProfileDTO getUserPublicProfile(String username);
 
     ProfileFeedResponseDTO getProfileFeed(String username, int page, int size);
+
+    DiscoverUsersResponseDTO discoverUsers(
+            String authenticatedEmail,
+            int page,
+            int size,
+            Double lat,
+            Double lng,
+            String city,
+            String search
+    );
 }
